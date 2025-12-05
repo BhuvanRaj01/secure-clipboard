@@ -59,8 +59,6 @@ export const deriveKEK = async (password, saltHex) => {
 // 2. Create Auth Token (Hash the KEK)
 // Proves identity to server without sending the key.
 export const createAuthToken = async (kek) => {
-    // Workaround: Since KEK is non-extractable (secure), we can't hash it directly.
-    // Instead, we encrypt a static known value. The result serves as the token.
     const iv = new Uint8Array(IV_LENGTH); // Zero IV is fine for deterministic token generation
     const encryptedAuth = await window.crypto.subtle.encrypt(
         { name: ALGO_NAME, iv: iv },
@@ -138,3 +136,68 @@ export const decryptItem = async (dek, ivHex, contentHex) => {
         return "⚠️ Decryption Failed (Wrong Key?)";
     }
 };
+
+// --- SHARING FUNCTIONS (Magic Links) ---
+
+/**
+ * Generates a random URL-safe key for sharing.
+ * This key goes into the URL fragment (#) and NEVER creates a record on the server.
+ */
+export const generateShareKey = async () => {
+    // Generate a random AES key
+    const key = await window.crypto.subtle.generateKey(
+        { name: ALGO_NAME, length: 256 },
+        true,
+        ["encrypt", "decrypt"]
+    );
+    // Export it to a format we can put in a URL (Raw Hex)
+    const exported = await window.crypto.subtle.exportKey("raw", key);
+    return bufferToHex(exported);
+}
+
+/**
+ * Encrypts data with the Share Key.
+ * Note: We pack the IV into the content string to make it a single "blob".
+ * Format: IV_HEX : CIPHER_HEX
+ */
+export const encryptForShare = async (hexKey, text) => {
+    // Import the key back from hex
+    const keyBuffer = hexToBuffer(hexKey);
+    const key = await window.crypto.subtle.importKey(
+        "raw", keyBuffer, ALGO_NAME, false, ["encrypt"]
+    );
+
+    const iv = window.crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+    const encrypted = await window.crypto.subtle.encrypt(
+        { name: ALGO_NAME, iv: iv },
+        key,
+        new TextEncoder().encode(text)
+    );
+
+    // Combine IV and Content with a separator (:)
+    return bufferToHex(iv) + ":" + bufferToHex(encrypted);
+}
+
+/**
+ * Decrypts the shared blob.
+ */
+export const decryptShare = async (hexKey, blob) => {
+    try {
+        const [ivHex, cipherHex] = blob.split(':');
+        
+        const keyBuffer = hexToBuffer(hexKey);
+        const key = await window.crypto.subtle.importKey(
+            "raw", keyBuffer, ALGO_NAME, false, ["decrypt"]
+        );
+
+        const decrypted = await window.crypto.subtle.decrypt(
+            { name: ALGO_NAME, iv: hexToBuffer(ivHex) },
+            key,
+            hexToBuffer(cipherHex)
+        );
+        return new TextDecoder().decode(decrypted);
+    } catch (e) {
+        console.error(e);
+        return null; // Decryption failed
+    }
+}
